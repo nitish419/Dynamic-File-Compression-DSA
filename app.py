@@ -1,51 +1,85 @@
 import streamlit as st
-import os
-import tempfile
-from src.huffman import HuffmanCoding
+import osmnx as ox
+import networkx as nx
+import folium
+from streamlit_folium import st_folium
 
-st.set_page_config(page_title="File Compressor Pro", layout="centered")
+# --- PAGE SETUP ---
+st.set_page_config(page_title="Intelligent Route Planner", page_icon="🗺️", layout="wide")
+st.title("🗺️ Intelligent Route Planner")
+st.markdown("An advanced graph-algorithm visualizer finding the optimal path using real OpenStreetMap data.")
 
-st.title("🗜️ Dynamic File Compression")
-st.write("Upload a `.txt` file to compress it using the Huffman Coding algorithm.")
+# --- CACHED BACKEND LOGIC ---
+# This decorator prevents the app from re-downloading the map on every click!
+@st.cache_resource(show_spinner="Downloading city network... (This takes a minute, but only happens once!)")
+def load_graph(center_coords, radius_meters=15000):
+    return ox.graph_from_point(center_coords, dist=radius_meters, network_type='drive')
 
-uploaded_file = st.file_uploader("Choose a .txt file", type=["txt"])
+def find_shortest_route(graph, start_coords, end_coords):
+    # Snap to nearest nodes
+    start_node = ox.distance.nearest_nodes(graph, X=start_coords[1], Y=start_coords[0])
+    end_node = ox.distance.nearest_nodes(graph, X=end_coords[1], Y=end_coords[0])
 
-if uploaded_file is not None:
-    # Save uploaded file to a temporary location
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as temp_input:
-        temp_input.write(uploaded_file.read())
-        temp_input_path = temp_input.name
+    # Calculate Dijkstra's path
+    shortest_path_nodes = nx.shortest_path(graph, source=start_node, target=end_node, weight='length')
+    distance_meters = nx.shortest_path_length(graph, source=start_node, target=end_node, weight='length')
+    
+    return shortest_path_nodes, distance_meters / 1000
 
-    if st.button("Compress File"):
-        st.info("Compressing... Please wait.")
+def create_folium_map(graph, route_nodes):
+    route_coords = [(graph.nodes[node]['y'], graph.nodes[node]['x']) for node in route_nodes]
+    
+    start_coord = route_coords[0]
+    route_map = folium.Map(location=start_coord, zoom_start=13, tiles="cartodbpositron")
+    
+    folium.PolyLine(route_coords, color="#00ff00", weight=6, opacity=0.8).add_to(route_map)
+    folium.Marker(route_coords[0], popup="Start", icon=folium.Icon(color="green", icon="play")).add_to(route_map)
+    folium.Marker(route_coords[-1], popup="Destination", icon=folium.Icon(color="red", icon="stop")).add_to(route_map)
+
+    return route_map
+
+# --- FRONTEND UI ---
+# Sidebar for inputs
+with st.sidebar:
+    st.header("📍 Route Settings")
+    start_input = st.text_input("Start Coordinates (Lat, Lon):", value="18.6277, 73.8488")
+    end_input = st.text_input("Destination Coordinates (Lat, Lon):", value="18.5528, 73.8248")
+    calculate_btn = st.button("Calculate Optimal Route", type="primary")
+
+# --- MAIN DISPLAY AREA ---
+
+# 1. Give Streamlit a "memory" to remember if the button was clicked
+if "map_ready" not in st.session_state:
+    st.session_state.map_ready = False
+
+# 2. When clicked, save it to memory
+if calculate_btn:
+    st.session_state.map_ready = True
+
+# 3. Check the memory, not the button!
+if st.session_state.map_ready:
+    try:
+        # Parse inputs
+        start_str = start_input.split(",")
+        end_str = end_input.split(",")
+        start_point = (float(start_str[0].strip()), float(start_str[1].strip()))
+        end_point = (float(end_str[0].strip()), float(end_str[1].strip()))
+
+        # Load graph and calculate
+        G = load_graph(center_coords=start_point, radius_meters=15000)
         
-        output_path = temp_input_path.replace(".txt", ".bin")
-        
-        try:
-            # Run your existing backend
-            huffman = HuffmanCoding(temp_input_path)
-            huffman.compress(output_path)
+        with st.spinner("Calculating Dijkstra's shortest path..."):
+            route, distance_km = find_shortest_route(G, start_point, end_point)
             
-            # Analytics
-            original_size = os.path.getsize(temp_input_path)
-            compressed_size = os.path.getsize(output_path)
-            ratio = (1 - (compressed_size / original_size)) * 100
-            
-            st.success("Compression Successful!")
-            
-            # Show Metrics
-            col1, col2, col3 = st.columns(3)
-            col1.metric("Original Size", f"{original_size} bytes")
-            col2.metric("Compressed Size", f"{compressed_size} bytes")
-            col3.metric("Space Saved", f"{ratio:.2f}%")
-            
-            # Provide Download Button
-            with open(output_path, "rb") as file:
-                st.download_button(
-                    label="Download Compressed File (.bin)",
-                    data=file,
-                    file_name="compressed_output.bin",
-                    mime="application/octet-stream"
-                )
-        except Exception as e:
-            st.error(f"An error occurred: {e}")
+        st.success(f"✅ Route Found! Total Distance: **{distance_km:.2f} km**")
+
+        # Generate and display map
+        with st.spinner("Rendering map..."):
+            final_map = create_folium_map(G, route)
+            # Displaying the map
+            st_folium(final_map, width=800, height=500)
+
+    except Exception as e:
+        st.error(f"An error occurred: {str(e)}")
+else:
+    st.info("👈 Enter your coordinates in the sidebar and click calculate to start.")
