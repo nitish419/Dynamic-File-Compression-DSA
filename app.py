@@ -10,7 +10,6 @@ st.title("🗺️ Intelligent Route Planner")
 st.markdown("An advanced graph-algorithm visualizer finding the optimal path using real OpenStreetMap data.")
 
 # --- CACHED BACKEND LOGIC ---
-# This decorator prevents the app from re-downloading the map on every click!
 @st.cache_resource(show_spinner="Downloading city network... (This takes a minute, but only happens once!)")
 def load_graph(center_coords, radius_meters=15000):
     return ox.graph_from_point(center_coords, dist=radius_meters, network_type='drive')
@@ -39,7 +38,6 @@ def create_folium_map(graph, route_nodes):
     return route_map
 
 # --- FRONTEND UI ---
-# Sidebar for inputs
 with st.sidebar:
     st.header("📍 Route Settings")
     start_input = st.text_input("Start Coordinates (Lat, Lon):", value="18.6277, 73.8488")
@@ -48,38 +46,41 @@ with st.sidebar:
 
 # --- MAIN DISPLAY AREA ---
 
-# 1. Give Streamlit a "memory" to remember if the button was clicked
+# 1. Initialize Streamlit Memory
 if "map_ready" not in st.session_state:
     st.session_state.map_ready = False
+if "final_map" not in st.session_state:
+    st.session_state.final_map = None
+if "route_distance" not in st.session_state:
+    st.session_state.route_distance = 0.0
 
-# 2. When clicked, save it to memory
+# 2. ONLY run the heavy math when the button is actively clicked
 if calculate_btn:
-    st.session_state.map_ready = True
-
-# 3. Check the memory, not the button!
-if st.session_state.map_ready:
     try:
-        # Parse inputs
         start_str = start_input.split(",")
         end_str = end_input.split(",")
         start_point = (float(start_str[0].strip()), float(start_str[1].strip()))
         end_point = (float(end_str[0].strip()), float(end_str[1].strip()))
 
-        # Load graph and calculate
         G = load_graph(center_coords=start_point, radius_meters=15000)
         
         with st.spinner("Calculating Dijkstra's shortest path..."):
             route, distance_km = find_shortest_route(G, start_point, end_point)
             
-        st.success(f"✅ Route Found! Total Distance: **{distance_km:.2f} km**")
-
-        # Generate and display map
         with st.spinner("Rendering map..."):
-            final_map = create_folium_map(G, route)
-            # Displaying the map
-            st_folium(final_map, width=800, height=500)
-
+            # SAVE the finished map and distance permanently into memory
+            st.session_state.final_map = create_folium_map(G, route)
+            st.session_state.route_distance = distance_km
+            st.session_state.map_ready = True
+            
     except Exception as e:
         st.error(f"An error occurred: {str(e)}")
+
+# 3. Always display whatever is stored in the memory
+if st.session_state.map_ready:
+    st.success(f"✅ Route Found! Total Distance: **{st.session_state.route_distance:.2f} km**")
+    
+    # returned_objects=[] is the magic command that stops the map from auto-refreshing the page!
+    st_folium(st.session_state.final_map, width=800, height=500, returned_objects=[])
 else:
     st.info("👈 Enter your coordinates in the sidebar and click calculate to start.")
